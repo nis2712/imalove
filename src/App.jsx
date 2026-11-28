@@ -1,6 +1,24 @@
 import React, { useState, useEffect, useRef } from 'react';
 
 // ==========================================
+// 🔧 YOUTUBE URL HELPER
+// ==========================================
+const extractYouTubeId = (url) => {
+  if (!url) return null;
+  const patterns = [
+    /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/v\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/,
+    /^([a-zA-Z0-9_-]{11})$/
+  ];
+  for (const pattern of patterns) {
+    const match = url.match(pattern);
+    if (match) return match[1];
+  }
+  return null;
+};
+
+const isYouTubeUrl = (url) => extractYouTubeId(url) !== null;
+
+// ==========================================
 // 🔧 DATA ENCODING UTILS (No Firebase needed)
 // ==========================================
 const compressAndEncode = (data) => {
@@ -303,11 +321,32 @@ export default function App() {
     }
   };
 
+  const ytPlayerRef = useRef(null);
+  const ytIframeRef = useRef(null);
+
   const toggleMusic = () => {
-    if (!audioRef.current) return;
-    if (isPlaying) { audioRef.current.pause(); } 
-    else { audioRef.current.play().catch(e => console.log("Audio play blocked", e)); }
-    setIsPlaying(!isPlaying);
+    const ytId = extractYouTubeId(viewerData?.musicUrl);
+    if (ytId) {
+      // YouTube player toggle
+      if (ytPlayerRef.current) {
+        try {
+          if (isPlaying) {
+            ytPlayerRef.current.contentWindow.postMessage('{"event":"command","func":"pauseVideo","args":""}', '*');
+          } else {
+            ytPlayerRef.current.contentWindow.postMessage('{"event":"command","func":"playVideo","args":""}', '*');
+          }
+          setIsPlaying(!isPlaying);
+        } catch (e) {
+          console.log("YT control error", e);
+        }
+      }
+    } else {
+      // MP3 audio toggle
+      if (!audioRef.current) return;
+      if (isPlaying) { audioRef.current.pause(); } 
+      else { audioRef.current.play().catch(e => console.log("Audio play blocked", e)); }
+      setIsPlaying(!isPlaying);
+    }
   };
 
   const startScan = () => {
@@ -387,8 +426,13 @@ export default function App() {
             {/* Music URL */}
             <div className={`${GLASS_PANEL} p-5 rounded-[2rem]`}>
               <h2 className="text-lg font-bold text-pink-500 mb-1">2. Lagu Kita (Music)</h2>
-              <p className="text-xs text-gray-500 mb-3">Link MP3 (kosongkan untuk pakai lagu romantis default).</p>
-              <input type="text" value={musicUrl} onChange={e => setMusicUrl(e.target.value)} className="w-full p-3 rounded-xl bg-white/70 border border-pink-200 outline-none text-xs" placeholder="https://contoh.com/lagu.mp3" />
+              <p className="text-xs text-gray-500 mb-3">Paste link YouTube atau link MP3 langsung.</p>
+              <input type="text" value={musicUrl} onChange={e => setMusicUrl(e.target.value)} className="w-full p-3 rounded-xl bg-white/70 border border-pink-200 outline-none text-xs" placeholder="https://youtube.com/watch?v=... atau link MP3" />
+              {musicUrl && isYouTubeUrl(musicUrl) && (
+                <div className="mt-2 flex items-center gap-2 text-xs text-green-600 font-bold">
+                  <Check className="w-3 h-3"/> YouTube terdeteksi ✨
+                </div>
+              )}
             </div>
 
             {/* Secret Letter */}
@@ -481,8 +525,10 @@ export default function App() {
       {appMode === 'VIEWER' && viewerData && (
         <main className="flex-1 w-full max-w-6xl mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-6 z-10 pb-24 relative">
           
-          {/* Audio Element Hidden */}
-          <audio ref={audioRef} src={viewerData.musicUrl} loop />
+          {/* Audio / YouTube Element */}
+          {!isYouTubeUrl(viewerData.musicUrl) && (
+            <audio ref={audioRef} src={viewerData.musicUrl} loop />
+          )}
 
           {/* LEFT: Image Canvas (7 cols) */}
           <div className="lg:col-span-7 flex flex-col gap-4 animate-in zoom-in-95 duration-500">
@@ -513,13 +559,34 @@ export default function App() {
                 {/* Music Player */}
                 <div className={`${GLASS_PANEL} p-5 rounded-[2rem] flex flex-col items-center justify-center text-center`}>
                   <h3 className="font-bold text-gray-700 text-sm mb-3">Lagu Kita 🎵</h3>
-                  <button onClick={toggleMusic} className="relative w-16 h-16 rounded-full bg-gray-900 border-4 border-gray-800 flex items-center justify-center text-white shadow-lg overflow-hidden group">
-                    <Disc className={`w-full h-full text-gray-700 ${isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '3s' }} />
-                    <div className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity">
-                      {isPlaying ? <Pause className="w-6 h-6"/> : <Play className="w-6 h-6 ml-1"/>}
-                    </div>
-                  </button>
-                  <span className="text-xs text-gray-400 mt-3">{isPlaying ? 'Sedang diputar...' : 'Klik untuk memutar'}</span>
+                  {isYouTubeUrl(viewerData.musicUrl) ? (
+                    <>
+                      <div className="w-full rounded-xl overflow-hidden shadow-md mb-2">
+                        <iframe
+                          ref={ytPlayerRef}
+                          width="100%"
+                          height="80"
+                          src={`https://www.youtube.com/embed/${extractYouTubeId(viewerData.musicUrl)}?enablejsapi=1&loop=1&playlist=${extractYouTubeId(viewerData.musicUrl)}`}
+                          title="YouTube Music"
+                          frameBorder="0"
+                          allow="autoplay; encrypted-media"
+                          allowFullScreen
+                          className="rounded-xl"
+                        ></iframe>
+                      </div>
+                      <span className="text-[10px] text-gray-400">Tekan play di atas ▶️</span>
+                    </>
+                  ) : (
+                    <>
+                      <button onClick={toggleMusic} className="relative w-16 h-16 rounded-full bg-gray-900 border-4 border-gray-800 flex items-center justify-center text-white shadow-lg overflow-hidden group">
+                        <Disc className={`w-full h-full text-gray-700 ${isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '3s' }} />
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity">
+                          {isPlaying ? <Pause className="w-6 h-6"/> : <Play className="w-6 h-6 ml-1"/>}
+                        </div>
+                      </button>
+                      <span className="text-xs text-gray-400 mt-3">{isPlaying ? 'Sedang diputar...' : 'Klik untuk memutar'}</span>
+                    </>
+                  )}
                 </div>
              </div>
           </div>
