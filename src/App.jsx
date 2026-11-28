@@ -1,29 +1,28 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { initializeApp } from 'firebase/app';
-import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
-import { getFirestore, doc, getDoc, collection, addDoc } from 'firebase/firestore';
 
 // ==========================================
-// 🔧 FIREBASE INITIALIZATION
+// 🔧 DATA ENCODING UTILS (No Firebase needed)
 // ==========================================
-const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
-const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
-
-let app = null;
-let auth = null;
-let db = null;
-
-const hasValidFirebaseConfig = firebaseConfig && firebaseConfig.apiKey && firebaseConfig.projectId;
-
-if (hasValidFirebaseConfig) {
+const compressAndEncode = (data) => {
   try {
-    app = initializeApp(firebaseConfig);
-    auth = getAuth(app);
-    db = getFirestore(app);
+    const jsonStr = JSON.stringify(data);
+    const encoded = btoa(unescape(encodeURIComponent(jsonStr)));
+    return encoded;
   } catch (err) {
-    console.warn('Firebase initialization failed:', err);
+    console.error('Encode error:', err);
+    return null;
   }
-}
+};
+
+const decodeAndDecompress = (encoded) => {
+  try {
+    const jsonStr = decodeURIComponent(escape(atob(encoded)));
+    return JSON.parse(jsonStr);
+  } catch (err) {
+    console.error('Decode error:', err);
+    return null;
+  }
+};
 
 // ==========================================
 // 🎨 ICONS (Native SVGs)
@@ -50,6 +49,7 @@ const Pause = (p) => <Icon path={<><rect x="6" y="4" width="4" height="16"/><rec
 const X = (p) => <Icon path={<><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></>} {...p} />;
 const Lock = (p) => <Icon path={<><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></>} {...p} />;
 const Gift = (p) => <Icon path={<><polyline points="20 12 20 22 4 22 4 12"/><rect width="20" height="5" x="2" y="7"/><line x1="12" x2="12" y1="22" y2="7"/><path d="M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7z"/><path d="M12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z"/></>} {...p} />;
+const Copy = (p) => <Icon path={<><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></>} {...p} />;
 
 // ==========================================
 // 🎨 GLOBAL STYLES & ANIMATIONS
@@ -116,7 +116,6 @@ const InteractiveMarker = ({ pin, isPreview }) => {
 export default function App() {
   useEffect(() => { injectStyles(); }, []);
 
-  const [user, setUser] = useState(null);
   const [appMode, setAppMode] = useState('LOADING'); 
   const [viewerData, setViewerData] = useState(null);
 
@@ -137,6 +136,7 @@ export default function App() {
   const [isSaving, setIsSaving] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [copied, setCopied] = useState(false);
 
   // --- Viewer States ---
   const [argoTime, setArgoTime] = useState({ d: 0, h: 0, m: 0, s: 0 });
@@ -154,56 +154,21 @@ export default function App() {
   const [scanResult, setScanResult] = useState(null); 
   const [showLetterModal, setShowLetterModal] = useState(false);
 
-  // 1. Firebase Auth & Routing Init
+  // 1. Check URL for encoded data on load
   useEffect(() => {
-    if (!hasValidFirebaseConfig || !auth) {
-      // No Firebase configured — go straight to MAKER mode
-      setAppMode('MAKER');
-      return;
-    }
-
-    const initAuth = async () => {
-      try {
-        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
-          await signInWithCustomToken(auth, __initial_auth_token);
-        } else {
-          await signInAnonymously(auth);
-        }
-      } catch (err) {
-        console.error("Auth error", err);
-        setErrorMsg("Gagal terhubung ke sistem.");
+    const hash = window.location.hash.slice(1); // remove #
+    if (hash) {
+      const data = decodeAndDecompress(hash);
+      if (data) {
+        setViewerData(data);
+        setAppMode('VIEWER');
+      } else {
+        setErrorMsg("Link kanvas cinta tidak valid 💔");
         setAppMode('MAKER');
       }
-    };
-    initAuth();
-
-    const unsubscribe = onAuthStateChanged(auth, async (usr) => {
-      setUser(usr);
-      if (usr) {
-        const params = new URLSearchParams(window.location.search);
-        const docId = params.get('id');
-        
-        if (docId) {
-          try {
-            const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'lovecanvases', docId);
-            const docSnap = await getDoc(docRef);
-            if (docSnap.exists()) {
-              setViewerData(docSnap.data());
-              setAppMode('VIEWER');
-            } else {
-              setErrorMsg("Kanvas cinta tidak ditemukan 💔");
-              setAppMode('MAKER');
-            }
-          } catch (err) {
-            setErrorMsg("Gagal memuat kanvas.");
-            setAppMode('MAKER');
-          }
-        } else {
-          setAppMode('MAKER');
-        }
-      }
-    });
-    return () => unsubscribe();
+    } else {
+      setAppMode('MAKER');
+    }
   }, []);
 
   // 2. Argo Waktu Tick (Viewer)
@@ -229,18 +194,22 @@ export default function App() {
   const handleFileUpload = (e) => {
     const file = e.target.files?.[0];
     if (!file || !file.type.startsWith('image/')) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setErrorMsg("Ukuran foto maksimal 2MB!");
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (event) => {
       const img = new Image();
       img.onload = () => {
         const canvas = document.createElement('canvas');
-        const MAX_WIDTH = 800; 
+        const MAX_WIDTH = 600; 
         let width = img.width; let height = img.height;
         if (width > MAX_WIDTH) { height *= MAX_WIDTH / width; width = MAX_WIDTH; }
         canvas.width = width; canvas.height = height;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, width, height);
-        setImage(canvas.toDataURL('image/jpeg', 0.6)); 
+        setImage(canvas.toDataURL('image/jpeg', 0.4)); 
       };
       img.src = event.target.result;
     };
@@ -260,10 +229,8 @@ export default function App() {
     setTempPin(null);
   };
 
-  // Simpan ke Firebase
+  // Simpan & Generate Link (tanpa Firebase)
   const handleSaveAndShare = async () => {
-    if (!hasValidFirebaseConfig || !db) return setErrorMsg("Firebase belum dikonfigurasi! Tambahkan firebaseConfig di App.jsx.");
-    if (!user) return setErrorMsg("Menghubungkan...");
     if (!image) return setErrorMsg("Foto wajib diisi!");
     if (!startDate) return setErrorMsg("Tanggal mulai wajib diisi!");
     if (!giftLock.password) return setErrorMsg("Password Kado wajib diisi!");
@@ -273,18 +240,50 @@ export default function App() {
       const defaultMusic = "https://cdn.pixabay.com/download/audio/2022/10/25/audio_5119c4d3fc.mp3";
       const finalMusicUrl = musicUrl.trim() || defaultMusic;
 
-      const colRef = collection(db, 'artifacts', appId, 'public', 'data', 'lovecanvases');
-      const docRef = await addDoc(colRef, {
+      const canvasData = {
         image, pins, startDate, moods, coupons, jarReasons,
         musicUrl: finalMusicUrl, secretLetter, giftLock,
         createdAt: new Date().toISOString()
-      });
-      const newUrl = `${window.location.origin}${window.location.pathname}?id=${docRef.id}`;
+      };
+
+      const encoded = compressAndEncode(canvasData);
+      if (!encoded) {
+        setErrorMsg("Gagal mengenkode data.");
+        setIsSaving(false);
+        return;
+      }
+
+      // Check if the encoded data is too large for a URL (browsers support ~2MB hash)
+      if (encoded.length > 1500000) {
+        setErrorMsg("Data terlalu besar! Coba pakai foto yang lebih kecil.");
+        setIsSaving(false);
+        return;
+      }
+
+      const newUrl = `${window.location.origin}${window.location.pathname}#${encoded}`;
       setShareUrl(newUrl);
     } catch (err) {
       console.error(err); setErrorMsg("Gagal menyimpan data.");
     }
     setIsSaving(false);
+  };
+
+  const copyToClipboard = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Fallback
+      const textArea = document.createElement('textarea');
+      textArea.value = shareUrl;
+      document.body.appendChild(textArea);
+      textArea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textArea);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
   };
 
   // Interaksi Viewer
@@ -460,14 +459,17 @@ export default function App() {
           <div className={`${GLASS_PANEL} p-8 rounded-[2rem] max-w-md w-full text-center animate-in zoom-in duration-300`}>
             <div className="w-16 h-16 bg-green-100 text-green-500 rounded-full flex items-center justify-center mx-auto mb-4"><Check className="w-8 h-8"/></div>
             <h2 className="text-2xl font-bold text-gray-800 mb-2 font-handwriting">Selesai Dibuat!</h2>
-            <p className="text-xs text-gray-500 mb-6">Agar QR ini bisa di-scan dari HP lain, pastikan kode aplikasi ini sudah di-Deploy (misal ke Vercel).</p>
+            <p className="text-xs text-gray-500 mb-6">Scan QR Code atau copy link di bawah untuk berbagi.</p>
             
             <div className="bg-white p-4 rounded-2xl shadow-inner inline-block border border-pink-100 mb-6">
               <img src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(shareUrl)}&color=f43f5e&bgcolor=ffffff`} alt="QR Code" className="w-48 h-48" />
             </div>
 
-            <div className="bg-pink-50 p-3 rounded-xl break-all text-[10px] text-pink-600 font-medium mb-4 border border-pink-200">{shareUrl}</div>
-            <button onClick={() => window.open(shareUrl, '_blank')} className={`${BUTTON_PRIMARY} w-full py-3 text-sm`}>Buka Mode Preview</button>
+            <div className="bg-pink-50 p-3 rounded-xl break-all text-[10px] text-pink-600 font-medium mb-4 border border-pink-200 max-h-20 overflow-y-auto">{shareUrl}</div>
+            <button onClick={copyToClipboard} className={`${BUTTON_PRIMARY} w-full py-3 text-sm flex items-center justify-center gap-2`}>
+              <Copy className="w-4 h-4"/> {copied ? 'Tersalin! ✅' : 'Copy Link'}
+            </button>
+            <button onClick={() => window.open(shareUrl, '_blank')} className={`w-full py-3 text-sm mt-2 border-2 border-pink-300 text-pink-500 font-bold rounded-2xl hover:bg-pink-50 transition-colors`}>Buka Mode Preview</button>
             <button onClick={() => setShareUrl('')} className="mt-4 text-xs text-gray-400 hover:text-pink-500 font-bold">Edit Lagi</button>
           </div>
         </div>
