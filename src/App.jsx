@@ -117,6 +117,29 @@ const injectStyles = () => {
       animation: fallRomantic cubic-bezier(0.32, 0.08, 0.68, 0.92) forwards;
     }
 
+    @keyframes heartbeatCore {
+      0%, 100% { transform: scale(0.8); opacity: 0.45; }
+      12% { transform: scale(1.25); opacity: 0.92; }
+      24% { transform: scale(0.92); opacity: 0.58; }
+      36% { transform: scale(1.18); opacity: 0.88; }
+      56% { transform: scale(0.8); opacity: 0.45; }
+    }
+    @keyframes heartbeatRipple {
+      0% { transform: scale(0.18); opacity: 0; }
+      14% { opacity: 0.85; }
+      78% { transform: scale(1); opacity: 0; }
+      100% { transform: scale(1); opacity: 0; }
+    }
+    .heartbeat-core {
+      animation: heartbeatCore 2.2s ease-in-out infinite;
+      will-change: transform, opacity;
+    }
+    .heartbeat-ring {
+      background: radial-gradient(circle, rgba(255,255,255,0.5) 0%, rgba(251,113,133,0.28) 55%, rgba(255,255,255,0) 82%);
+      animation: heartbeatRipple 2.2s ease-out infinite;
+      will-change: transform, opacity;
+    }
+
     @keyframes scan { 0% { top: 0%; opacity: 0;} 10% { opacity: 1;} 90% {opacity: 1;} 100% { top: 100%; opacity: 0;} }
     .scan-line { position: absolute; left: 0; right: 0; height: 4px; background: #f43f5e; box-shadow: 0 0 10px #f43f5e; animation: scan 2s linear infinite; }
 
@@ -169,26 +192,49 @@ const getLabelPosition = (x, y) => {
 // 🧩 MINIMALIST MARKER COMPONENT
 // ==========================================
 const InteractiveMarker = ({ pin, isPreview }) => {
-  const [showText, setShowText] = useState(false);
+  const [isHovered, setIsHovered] = useState(false);
+  const [isPinned, setIsPinned] = useState(false);
+  const showText = isHovered || isPinned;
   const labelPos = getLabelPosition(pin.x, pin.y);
 
   return (
     <div 
       className="absolute z-20 group"
-      style={{ left: `${pin.x}%`, top: `${pin.y}%`, transform: 'translate(-50%, -50%)', touchAction: 'none' }}
-      onPointerDown={() => isPreview && setShowText(true)}
-      onPointerUp={() => isPreview && setShowText(false)}
-      onPointerCancel={() => isPreview && setShowText(false)}
-      onMouseEnter={() => isPreview && setShowText(true)}
-      onMouseLeave={() => isPreview && setShowText(false)}
+      style={{ left: `${pin.x}%`, top: `${pin.y}%`, transform: 'translate(-50%, -50%)', touchAction: 'manipulation' }}
+      onPointerEnter={(e) => isPreview && e.pointerType === 'mouse' && setIsHovered(true)}
+      onPointerLeave={(e) => isPreview && e.pointerType === 'mouse' && setIsHovered(false)}
+      onClick={(e) => {
+        if (!isPreview) return;
+        e.stopPropagation();
+        setIsPinned(prev => !prev);
+      }}
     >
-      <div className="relative flex items-center justify-center w-6 h-6 cursor-pointer">
-        <div className="w-2 h-2 bg-white rounded-full shadow-[0_0_6px_rgba(244,63,94,0.8)] z-10 border border-pink-100"></div>
-        <div className="absolute w-4 h-4 bg-pink-300/40 rounded-full animate-ping" style={{ animationDuration: '2s' }}></div>
+      <div className="relative flex items-center justify-center w-8 h-8 cursor-pointer" title={isPreview ? 'Klik untuk lihat pesan' : pin.text}>
+        {isPreview ? (
+          /* Subtle background-only heartbeat area (no heart icon, slightly visible on any photo) */
+          <div
+            className={`relative flex items-center justify-center w-6 h-6 rounded-full transition-all duration-200 ${
+              showText
+                ? 'bg-rose-400/25 ring-1 ring-white/75 scale-110 shadow-[0_0_12px_rgba(244,63,94,0.4)]'
+                : 'bg-rose-400/12 ring-1 ring-white/35 shadow-[0_0_8px_rgba(244,63,94,0.2)] hover:bg-rose-400/20 hover:ring-white/60'
+            }`}
+          >
+            {/* Double-beat expanding background ripples inside the small circle */}
+            <span className="absolute inset-0 rounded-full border border-white/70 shadow-[0_0_6px_rgba(244,63,94,0.35)] heartbeat-ring pointer-events-none" />
+            <span
+              className="absolute inset-0 rounded-full border border-rose-300/75 heartbeat-ring pointer-events-none"
+              style={{ animationDelay: '0.32s' }}
+            />
+            {/* Soft diffused pulse core (gentle visibility without harsh dot/heart) */}
+            <span className="relative z-10 w-2 h-2 rounded-full bg-white/75 shadow-[0_0_8px_rgba(244,63,94,0.65)] blur-[0.35px] heartbeat-core pointer-events-none" />
+          </div>
+        ) : (
+          <div className="relative z-10 w-3.5 h-3.5 rounded-full border-2 border-white/90 bg-rose-400/55 backdrop-blur-xs shadow-sm" />
+        )}
       </div>
       {/* Preview (viewer) mode: auto-positioned label */}
       {isPreview && showText && (
-        <div className={`absolute ${labelPos} px-2.5 py-1 bg-black/50 backdrop-blur-sm rounded-lg pointer-events-none whitespace-nowrap z-30`}>
+        <div className={`absolute ${labelPos} px-2.5 py-1 bg-black/55 backdrop-blur-sm rounded-lg pointer-events-none whitespace-nowrap z-30 shadow-sm`}>
           <span className="font-handwriting text-sm text-white font-bold leading-none drop-shadow-sm">{pin.text}</span>
         </div>
       )}
@@ -678,13 +724,17 @@ export default function App() {
 
           {/* LEFT: Image Canvas (7 cols) */}
           <div className="lg:col-span-7 flex flex-col gap-4 animate-in zoom-in-95 duration-500">
-             <div className={`${GLASS_PANEL} p-3 rounded-[2rem] w-full relative`}>
+             <div className={`${GLASS_PANEL} p-3 pt-2.5 rounded-[2rem] w-full relative`}>
+                {viewerData.pins?.length > 0 && (
+                  <div className="flex justify-center mb-2">
+                    <span className="inline-flex items-center gap-1.5 bg-white/80 border border-pink-100 px-3.5 py-1 rounded-full text-pink-500 text-[11px] font-bold shadow-xs">
+                      ✨ Sentuh area berdenyut di foto untuk melihat pesan
+                    </span>
+                  </div>
+                )}
                 <div className="relative rounded-2xl overflow-hidden bg-white/50 flex justify-center w-full shadow-inner">
                   <img src={viewerData.image} alt="Our Canvas" className="max-w-full h-auto max-h-[70vh] object-contain select-none" draggable={false}/>
                   {viewerData.pins.map(pin => <InteractiveMarker key={pin.id} pin={pin} isPreview={true} />)}
-                  <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-black/40 backdrop-blur-md px-4 py-1.5 rounded-full text-white text-[10px] font-bold shadow animate-pulse pointer-events-none">
-                    Sentuh & tahan titik putih ✨
-                  </div>
                 </div>
              </div>
 
