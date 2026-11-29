@@ -76,19 +76,46 @@ const GLASS_PANEL = "bg-white/60 backdrop-blur-xl border border-white/60 shadow-
 const BUTTON_PRIMARY = "bg-gradient-to-r from-pink-400 to-rose-400 hover:from-pink-500 hover:to-rose-500 text-white shadow-lg shadow-pink-200/50 transition-all font-bold rounded-2xl";
 
 const injectStyles = () => {
-  if (document.getElementById('love-styles')) return;
-  const style = document.createElement('style');
+  const existing = document.getElementById('love-styles');
+  const style = existing || document.createElement('style');
   style.id = 'love-styles';
   style.innerHTML = `
     @import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&family=Caveat:wght@600;700&display=swap');
     body { font-family: 'Nunito', sans-serif; background-color: #fff1f2; margin: 0; padding: 0; overflow-x: hidden; }
     .font-handwriting { font-family: 'Caveat', cursive; letter-spacing: 0.5px; }
     
-    @keyframes floatHeart {
-      0% { transform: translateY(0) scale(0.5) rotate(0deg); opacity: 1; }
-      100% { transform: translateY(-120vh) scale(1.5) rotate(360deg); opacity: 0; }
+    @keyframes fallRomantic {
+      0% {
+        transform: translate3d(0, 0, 0) rotate(var(--rot-start, -15deg)) scale(0.75);
+        opacity: 0;
+      }
+      8% {
+        opacity: var(--max-opacity, 1);
+      }
+      35% {
+        transform: translate3d(var(--sway-1, 24px), 36vh, 0) rotate(var(--rot-mid, 14deg)) scale(1.06);
+      }
+      70% {
+        transform: translate3d(var(--sway-2, -20px), 74vh, 0) rotate(var(--rot-start, -12deg)) scale(1);
+        opacity: var(--max-opacity, 1);
+      }
+      100% {
+        transform: translate3d(var(--sway-3, 12px), calc(100vh + 90px), 0) rotate(var(--rot-end, 16deg)) scale(0.9);
+        opacity: 0;
+      }
     }
-    .kangen-heart { position: fixed; pointer-events: none; z-index: 100; animation: floatHeart linear forwards; }
+    .kangen-emoji {
+      position: fixed;
+      top: -56px;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 100;
+      user-select: none;
+      line-height: 1;
+      filter: drop-shadow(0 4px 8px rgba(244, 63, 94, 0.22));
+      will-change: transform, opacity;
+      animation: fallRomantic cubic-bezier(0.32, 0.08, 0.68, 0.92) forwards;
+    }
 
     @keyframes scan { 0% { top: 0%; opacity: 0;} 10% { opacity: 1;} 90% {opacity: 1;} 100% { top: 100%; opacity: 0;} }
     .scan-line { position: absolute; left: 0; right: 0; height: 4px; background: #f43f5e; box-shadow: 0 0 10px #f43f5e; animation: scan 2s linear infinite; }
@@ -96,7 +123,7 @@ const injectStyles = () => {
     .tooltip-enter { opacity: 0; transform: translate(-50%, 0) scale(0.95); transition: all 0.2s ease-out; }
     .tooltip-enter-active { opacity: 1; transform: translate(-50%, -8px) scale(1); }
   `;
-  document.head.appendChild(style);
+  if (!existing) document.head.appendChild(style);
 };
 
 // ==========================================
@@ -176,6 +203,8 @@ const InteractiveMarker = ({ pin, isPreview }) => {
 // ==========================================
 // 🧩 MAIN APP COMPONENT
 // ==========================================
+const ROMANTIC_EMOJIS = ['❤️', '💖', '💕', '💗', '💓', '💞', '💘', '🥰', '😍', '😘', '🌹', '🌸', '✨', '🫶', '💌', '🦋', '🎀'];
+
 export default function App() {
   useEffect(() => { injectStyles(); }, []);
 
@@ -206,6 +235,8 @@ export default function App() {
   const [activeMood, setActiveMood] = useState(null);
   const [jarReveal, setJarReveal] = useState(null);
   const [kangenHearts, setKangenHearts] = useState([]);
+  const [isKangenActive, setIsKangenActive] = useState(false);
+  const kangenTimeoutsRef = useRef([]);
   
   const [giftLockInput, setGiftLockInput] = useState('');
   const [isGiftUnlocked, setIsGiftUnlocked] = useState(false);
@@ -349,13 +380,57 @@ export default function App() {
     }
   };
 
-  // Interaksi Viewer
-  const triggerKangen = () => {
-    const newHearts = Array.from({ length: 25 }).map((_, i) => ({
-      id: Date.now() + i, left: Math.random() * 100, duration: 2 + Math.random() * 3, size: 1 + Math.random() * 1.5
-    }));
-    setKangenHearts(prev => [...prev, ...newHearts]);
-    setTimeout(() => { setKangenHearts(prev => prev.filter(h => !newHearts.find(nh => nh.id === h.id))); }, 5000);
+  // Interaksi Viewer — Continuous Kangen Rain Toggle
+  const spawnKangenWave = (count = 5, maxDelay = 0.35) => {
+    const batchId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const newParticles = Array.from({ length: count }).map((_, i) => {
+      const swayBase = 18 + Math.random() * 34;
+      const dir = Math.random() > 0.5 ? 1 : -1;
+      return {
+        id: `${batchId}-${i}`,
+        emoji: ROMANTIC_EMOJIS[Math.floor(Math.random() * ROMANTIC_EMOJIS.length)],
+        left: 1 + Math.random() * 95,
+        duration: 2.8 + Math.random() * 2.2,
+        delay: Math.random() * maxDelay,
+        size: 1.25 + Math.random() * 1.35,
+        maxOpacity: (0.78 + Math.random() * 0.22).toFixed(2),
+        sway1: Math.round(dir * swayBase),
+        sway2: Math.round(-dir * swayBase * 0.85),
+        sway3: Math.round(dir * swayBase * 0.45),
+        rotStart: Math.round((Math.random() - 0.5) * 36),
+        rotMid: Math.round((Math.random() - 0.5) * 44),
+        rotEnd: Math.round((Math.random() - 0.5) * 36),
+      };
+    });
+    const idSet = new Set(newParticles.map(p => p.id));
+    setKangenHearts(prev => [...prev, ...newParticles]);
+    const lifetimeMs = Math.ceil((5.0 + maxDelay) * 1000) + 300;
+    const tid = setTimeout(() => {
+      setKangenHearts(prev => prev.filter(item => !idSet.has(item.id)));
+      kangenTimeoutsRef.current = kangenTimeoutsRef.current.filter(t => t !== tid);
+    }, lifetimeMs);
+    kangenTimeoutsRef.current.push(tid);
+  };
+
+  useEffect(() => {
+    if (!isKangenActive) return;
+    // Initial burst when turned on, followed by continuous steady waves
+    spawnKangenWave(18, 0.9);
+    const interval = setInterval(() => {
+      spawnKangenWave(5, 0.35);
+    }, 420);
+    return () => clearInterval(interval);
+  }, [isKangenActive]);
+
+  useEffect(() => {
+    return () => {
+      kangenTimeoutsRef.current.forEach(clearTimeout);
+      kangenTimeoutsRef.current = [];
+    };
+  }, []);
+
+  const toggleKangen = () => {
+    setIsKangenActive(prev => !prev);
   };
 
   const openJar = () => {
@@ -415,7 +490,26 @@ export default function App() {
     <div className="min-h-screen bg-[radial-gradient(ellipse_at_top_right,_var(--tw-gradient-stops))] from-pink-50 via-rose-50 to-pink-100 flex flex-col relative overflow-x-hidden text-gray-700">
       
       {kangenHearts.map(h => (
-        <Heart key={h.id} className="kangen-heart fill-rose-500 text-rose-500" style={{ left: `${h.left}%`, bottom: '-10%', animationDuration: `${h.duration}s`, transform: `scale(${h.size})` }} />
+        <span
+          key={h.id}
+          className="kangen-emoji"
+          aria-hidden="true"
+          style={{
+            left: `${h.left}%`,
+            fontSize: `${h.size}rem`,
+            animationDuration: `${h.duration}s`,
+            animationDelay: `${h.delay}s`,
+            '--max-opacity': h.maxOpacity,
+            '--sway-1': `${h.sway1}px`,
+            '--sway-2': `${h.sway2}px`,
+            '--sway-3': `${h.sway3}px`,
+            '--rot-start': `${h.rotStart}deg`,
+            '--rot-mid': `${h.rotMid}deg`,
+            '--rot-end': `${h.rotEnd}deg`,
+          }}
+        >
+          {h.emoji}
+        </span>
       ))}
 
       <header className="p-4 flex items-center justify-center relative z-10 w-full max-w-6xl mx-auto">
@@ -578,9 +672,9 @@ export default function App() {
               allow="autoplay; encrypted-media"
               className="fixed -left-[9999px] top-0 opacity-0 pointer-events-none"
             />
-          ) : (
+          ) : viewerData.musicUrl ? (
             <audio ref={audioRef} src={viewerData.musicUrl} loop />
-          )}
+          ) : null}
 
           {/* LEFT: Image Canvas (7 cols) */}
           <div className="lg:col-span-7 flex flex-col gap-4 animate-in zoom-in-95 duration-500">
@@ -722,8 +816,16 @@ export default function App() {
             </div>
           </div>
 
-          <button onClick={triggerKangen} className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-gradient-to-r from-red-500 to-rose-600 text-white px-8 py-3.5 rounded-full shadow-[0_0_20px_rgba(244,63,94,0.5)] hover:scale-105 active:scale-95 transition-all flex items-center gap-2 font-black text-sm uppercase tracking-wider">
-            <AlertCircle className="w-5 h-5"/> KANGEN!
+          <button
+            onClick={toggleKangen}
+            className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-50 text-white px-8 py-3.5 rounded-full hover:scale-105 active:scale-95 transition-all flex items-center gap-2 font-black text-sm uppercase tracking-wider cursor-pointer whitespace-nowrap ${
+              isKangenActive
+                ? 'bg-gradient-to-r from-pink-500 via-rose-500 to-red-500 ring-4 ring-pink-300/70 shadow-[0_6px_30px_rgba(244,63,94,0.65)]'
+                : 'bg-gradient-to-r from-rose-500 via-pink-500 to-rose-600 shadow-[0_6px_25px_rgba(244,63,94,0.45)]'
+            }`}
+          >
+            <Heart className={`w-5 h-5 fill-white ${isKangenActive ? 'animate-bounce' : 'animate-pulse'}`} />
+            {isKangenActive ? 'Lagi Kangen! (Stop)' : 'KANGEN!'}
           </button>
 
           {/* Letter Modal */}
