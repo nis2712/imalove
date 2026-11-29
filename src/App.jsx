@@ -100,10 +100,51 @@ const injectStyles = () => {
 };
 
 // ==========================================
+// 🧩 SMART LABEL POSITIONING
+// ==========================================
+const getLabelPosition = (x, y) => {
+  // Determine the best direction based on where the pin sits in the image
+  // Prioritize: enough room so the label isn't clipped by container edges
+
+  const spaceRight = 100 - x;
+  const spaceLeft = x;
+  const spaceBottom = 100 - y;
+  const spaceTop = y;
+
+  // Score each direction (higher = more room)
+  const directions = [
+    { dir: 'right',  score: spaceRight,  min: 20 },
+    { dir: 'left',   score: spaceLeft,   min: 20 },
+    { dir: 'bottom', score: spaceBottom, min: 12 },
+    { dir: 'top',    score: spaceTop,    min: 12 },
+  ];
+
+  // Filter directions that have enough minimum space, then pick the best
+  const viable = directions.filter(d => d.score >= d.min);
+  const best = (viable.length > 0 ? viable : directions)
+    .sort((a, b) => b.score - a.score)[0].dir;
+
+  switch (best) {
+    case 'right':
+      return 'left-full top-1/2 -translate-y-1/2 ml-2';
+    case 'left':
+      return 'right-full top-1/2 -translate-y-1/2 mr-2';
+    case 'bottom':
+      return 'top-full left-1/2 -translate-x-1/2 mt-2';
+    case 'top':
+      return 'bottom-full left-1/2 -translate-x-1/2 mb-2';
+    default:
+      return 'left-full top-1/2 -translate-y-1/2 ml-2';
+  }
+};
+
+// ==========================================
 // 🧩 MINIMALIST MARKER COMPONENT
 // ==========================================
 const InteractiveMarker = ({ pin, isPreview }) => {
   const [showText, setShowText] = useState(false);
+  const labelPos = getLabelPosition(pin.x, pin.y);
+
   return (
     <div 
       className="absolute z-20 group"
@@ -118,9 +159,13 @@ const InteractiveMarker = ({ pin, isPreview }) => {
         <div className="w-2 h-2 bg-white rounded-full shadow-[0_0_6px_rgba(244,63,94,0.8)] z-10 border border-pink-100"></div>
         <div className="absolute w-4 h-4 bg-pink-300/40 rounded-full animate-ping" style={{ animationDuration: '2s' }}></div>
       </div>
-      <div className={`absolute left-1/2 bottom-full mb-1 px-3 py-1 bg-white/95 backdrop-blur-sm rounded-lg border border-pink-100 shadow-sm pointer-events-none whitespace-nowrap z-30 tooltip-enter ${showText ? 'tooltip-enter-active' : ''}`}>
-        <span className="font-handwriting text-lg text-gray-700 font-bold leading-none">{pin.text}</span>
-      </div>
+      {/* Preview (viewer) mode: auto-positioned label */}
+      {isPreview && showText && (
+        <div className={`absolute ${labelPos} px-2.5 py-1 bg-black/50 backdrop-blur-sm rounded-lg pointer-events-none whitespace-nowrap z-30`}>
+          <span className="font-handwriting text-sm text-white font-bold leading-none drop-shadow-sm">{pin.text}</span>
+        </div>
+      )}
+      {/* Maker mode: always-visible small label below the dot */}
       {!isPreview && (
         <div className="absolute top-full left-1/2 transform -translate-x-1/2 mt-1 px-1.5 py-0.5 bg-black/40 text-white text-[10px] rounded backdrop-blur-sm whitespace-nowrap pointer-events-none">{pin.text}</div>
       )}
@@ -322,26 +367,23 @@ export default function App() {
   };
 
   const ytPlayerRef = useRef(null);
-  const ytIframeRef = useRef(null);
 
   const toggleMusic = () => {
     const ytId = extractYouTubeId(viewerData?.musicUrl);
     if (ytId) {
-      // YouTube player toggle
-      if (ytPlayerRef.current) {
+      if (ytPlayerRef.current?.contentWindow) {
         try {
-          if (isPlaying) {
-            ytPlayerRef.current.contentWindow.postMessage('{"event":"command","func":"pauseVideo","args":""}', '*');
-          } else {
-            ytPlayerRef.current.contentWindow.postMessage('{"event":"command","func":"playVideo","args":""}', '*');
-          }
+          const func = isPlaying ? 'pauseVideo' : 'playVideo';
+          ytPlayerRef.current.contentWindow.postMessage(
+            JSON.stringify({ event: 'command', func, args: '' }),
+            '*'
+          );
           setIsPlaying(!isPlaying);
         } catch (e) {
-          console.log("YT control error", e);
+          console.log('YT control error', e);
         }
       }
     } else {
-      // MP3 audio toggle
       if (!audioRef.current) return;
       if (isPlaying) { audioRef.current.pause(); } 
       else { audioRef.current.play().catch(e => console.log("Audio play blocked", e)); }
@@ -525,8 +567,18 @@ export default function App() {
       {appMode === 'VIEWER' && viewerData && (
         <main className="flex-1 w-full max-w-6xl mx-auto p-4 grid grid-cols-1 lg:grid-cols-12 gap-6 z-10 pb-24 relative">
           
-          {/* Audio / YouTube Element */}
-          {!isYouTubeUrl(viewerData.musicUrl) && (
+          {/* Audio / YouTube Element (Background) */}
+          {isYouTubeUrl(viewerData.musicUrl) ? (
+            <iframe
+              ref={ytPlayerRef}
+              width="200"
+              height="200"
+              src={`https://www.youtube.com/embed/${extractYouTubeId(viewerData.musicUrl)}?enablejsapi=1&playsinline=1&loop=1&playlist=${extractYouTubeId(viewerData.musicUrl)}&origin=${encodeURIComponent(window.location.origin)}`}
+              title="YouTube Music"
+              allow="autoplay; encrypted-media"
+              className="fixed -left-[9999px] top-0 opacity-0 pointer-events-none"
+            />
+          ) : (
             <audio ref={audioRef} src={viewerData.musicUrl} loop />
           )}
 
@@ -559,34 +611,13 @@ export default function App() {
                 {/* Music Player */}
                 <div className={`${GLASS_PANEL} p-5 rounded-[2rem] flex flex-col items-center justify-center text-center`}>
                   <h3 className="font-bold text-gray-700 text-sm mb-3">Lagu Kita 🎵</h3>
-                  {isYouTubeUrl(viewerData.musicUrl) ? (
-                    <>
-                      <div className="w-full rounded-xl overflow-hidden shadow-md mb-2">
-                        <iframe
-                          ref={ytPlayerRef}
-                          width="100%"
-                          height="80"
-                          src={`https://www.youtube.com/embed/${extractYouTubeId(viewerData.musicUrl)}?enablejsapi=1&loop=1&playlist=${extractYouTubeId(viewerData.musicUrl)}`}
-                          title="YouTube Music"
-                          frameBorder="0"
-                          allow="autoplay; encrypted-media"
-                          allowFullScreen
-                          className="rounded-xl"
-                        ></iframe>
-                      </div>
-                      <span className="text-[10px] text-gray-400">Tekan play di atas ▶️</span>
-                    </>
-                  ) : (
-                    <>
-                      <button onClick={toggleMusic} className="relative w-16 h-16 rounded-full bg-gray-900 border-4 border-gray-800 flex items-center justify-center text-white shadow-lg overflow-hidden group">
-                        <Disc className={`w-full h-full text-gray-700 ${isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '3s' }} />
-                        <div className="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity">
-                          {isPlaying ? <Pause className="w-6 h-6"/> : <Play className="w-6 h-6 ml-1"/>}
-                        </div>
-                      </button>
-                      <span className="text-xs text-gray-400 mt-3">{isPlaying ? 'Sedang diputar...' : 'Klik untuk memutar'}</span>
-                    </>
-                  )}
+                  <button onClick={toggleMusic} className="relative w-16 h-16 rounded-full bg-gray-900 border-4 border-gray-800 flex items-center justify-center text-white shadow-lg overflow-hidden group cursor-pointer active:scale-95 transition-transform">
+                    <Disc className={`w-full h-full text-gray-700 ${isPlaying ? 'animate-spin' : ''}`} style={{ animationDuration: '3s' }} />
+                    <div className={`absolute inset-0 flex items-center justify-center bg-black/35 transition-opacity ${isPlaying ? 'opacity-0 group-hover:opacity-100' : 'opacity-85 group-hover:opacity-100'}`}>
+                      {isPlaying ? <Pause className="w-6 h-6"/> : <Play className="w-6 h-6 ml-1"/>}
+                    </div>
+                  </button>
+                  <span className="text-xs text-gray-400 mt-3">{isPlaying ? 'Sedang diputar...' : 'Klik untuk memutar'}</span>
                 </div>
              </div>
           </div>
