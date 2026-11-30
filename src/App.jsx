@@ -11,6 +11,9 @@ import {
   resizeImageSource,
   dataUrlToBlob,
   uploadToCloudinary,
+  uploadCanvasJsonToCloudinary,
+  isRemoteCanvasHash,
+  resolveCanvasFromHash,
 } from './utils/shareUtils';
 import EnvelopeIntro from './components/EnvelopeIntro';
 import ScratchCard from './components/ScratchCard';
@@ -35,12 +38,21 @@ const extractYouTubeId = (url) => {
 const isYouTubeUrl = (url) => extractYouTubeId(url) !== null;
 
 const getInitialViewerState = () => {
-  if (typeof window === 'undefined') return { mode: 'MAKER', data: null, invalid: false };
+  if (typeof window === 'undefined') {
+    return { mode: 'MAKER', data: null, loading: false, invalid: false, pendingHash: '' };
+  }
   const hash = window.location.hash.slice(1);
-  if (!hash) return { mode: 'MAKER', data: null, invalid: false };
+  if (!hash) {
+    return { mode: 'MAKER', data: null, loading: false, invalid: false, pendingHash: '' };
+  }
+  if (isRemoteCanvasHash(hash)) {
+    return { mode: 'VIEWER', data: null, loading: true, invalid: false, pendingHash: hash };
+  }
   const data = decodeAndDecompress(hash);
-  if (data) return { mode: 'VIEWER', data, invalid: false };
-  return { mode: 'MAKER', data: null, invalid: true };
+  if (data && typeof data === 'object' && data.image) {
+    return { mode: 'VIEWER', data, loading: false, invalid: false, pendingHash: '' };
+  }
+  return { mode: 'MAKER', data: null, loading: false, invalid: true, pendingHash: '' };
 };
 
 // ==========================================
@@ -313,6 +325,7 @@ export default function App() {
 
   const [showImportBox, setShowImportBox] = useState(false);
   const [importLinkInput, setImportLinkInput] = useState('');
+  const [isImportingLink, setIsImportingLink] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
   const [qrDataUrl, setQrDataUrl] = useState('');
@@ -358,6 +371,23 @@ export default function App() {
   useEffect(() => {
     document.body.style.background = activeTheme.pageStyle;
   }, [activeTheme.pageStyle]);
+
+  useEffect(() => {
+    if (!viewState.pendingHash) return;
+    let cancelled = false;
+    resolveCanvasFromHash(viewState.pendingHash).then((res) => {
+      if (cancelled) return;
+      if (res.status === 'ok') {
+        setViewState({ mode: 'VIEWER', data: res.data, loading: false, invalid: false, pendingHash: '' });
+      } else {
+        setViewState({ mode: 'MAKER', data: null, loading: false, invalid: true, pendingHash: '' });
+        setErrorMsg('Link kanvas cinta tidak valid atau gagal dimuat 💔');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewState.pendingHash]);
 
   useEffect(() => {
     const handleHashChange = () => {
@@ -541,19 +571,24 @@ export default function App() {
     setInfoMsg('Contoh otomatis berhasil diisi! ✨');
   };
 
-  // A5: Muat & Edit Ulang dari Link Lama
-  const handleImportFromLink = () => {
+  // A5: Muat & Edit Ulang dari Link Lama (#c:, #z:, atau legacy)
+  const handleImportFromLink = async () => {
     const raw = importLinkInput.trim();
     if (!raw) {
       setErrorMsg('Tempelkan link kanvas terlebih dahulu.');
       return;
     }
     const hashPart = raw.includes('#') ? raw.split('#').pop().trim() : raw;
-    const decoded = decodeAndDecompress(hashPart);
-    if (!decoded || typeof decoded !== 'object' || !decoded.image) {
+    setIsImportingLink(true);
+    setErrorMsg('');
+    const resolved = await resolveCanvasFromHash(hashPart);
+    setIsImportingLink(false);
+
+    if (resolved.status !== 'ok' || !resolved.data) {
       setErrorMsg('Link tidak valid atau data kanvas rusak 💔');
       return;
     }
+    const decoded = resolved.data;
 
     setImage(decoded.image);
     setPins(Array.isArray(decoded.pins) ? decoded.pins : []);
@@ -585,7 +620,7 @@ export default function App() {
     setEnabledFeatures(prev => ({ ...prev, [key]: !prev[key] }));
   };
 
-  // Simpan & Generate Link Ringkas (Cloudinary + lz-string)
+  // Simpan & Generate Link Super Pendek (Cloudinary JSON -> fallback lz-string)
   const handleSaveAndShare = async () => {
     if (!image) return setErrorMsg('Foto wajib diisi!');
     if (enabledFeatures.timer && !startDate) return setErrorMsg('Tanggal mulai wajib diisi!');
@@ -631,7 +666,19 @@ export default function App() {
         ...(enabledFeatures.trapQuestion ? { trapQuestion } : {}),
       };
 
-      const encoded = compressAndEncode(canvasData);
+      let encoded = '';
+      if (hasCloudinary && !finalImage.startsWith('data:image/')) {
+        try {
+          encoded = await uploadCanvasJsonToCloudinary(canvasData, cloudinaryConfig);
+        } catch (cloudJsonErr) {
+          console.warn('Cloudinary short-link JSON upload failed, using URL compression fallback:', cloudJsonErr);
+        }
+      }
+
+      if (!encoded) {
+        encoded = compressAndEncode(canvasData);
+      }
+
       if (!encoded) {
         setErrorMsg('Gagal mengenkode data.');
         setIsSaving(false);
@@ -645,11 +692,12 @@ export default function App() {
       }
 
       const newUrl = `${window.location.origin}${window.location.pathname}#${encoded}`;
-      if (newUrl.length <= 2400) {
+      if (newUrl.length <= 2850) {
         try {
           const qr = await QRCode.toDataURL(newUrl, {
             width: 240,
             margin: 2,
+            errorCorrectionLevel: newUrl.length > 1800 ? 'L' : 'M',
             color: { dark: '#e11d48', light: '#ffffff' },
           });
           setQrDataUrl(qr);
@@ -917,9 +965,10 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleImportFromLink}
-                    className={`${activeTheme.buttonPrimary} px-4 py-2 text-xs rounded-xl cursor-pointer`}
+                    disabled={isImportingLink}
+                    className={`${activeTheme.buttonPrimary} px-4 py-2 text-xs rounded-xl cursor-pointer disabled:opacity-60`}
                   >
-                    Muat Link
+                    {isImportingLink ? 'Memuat...' : 'Muat Link'}
                   </button>
                   <button
                     type="button"
@@ -1328,10 +1377,21 @@ export default function App() {
               </div>
             ) : (
               <div className={`p-4 rounded-2xl border mb-5 text-xs ${activeTheme.subSurface}`}>
-                <p className="font-bold mb-1">🔗 Link Masih Mengandung Data Foto</p>
-                <p className={`text-[11px] leading-relaxed ${activeTheme.mutedText}`}>
-                  Foto belum di-upload ke Cloudinary (masih tersimpan di dalam link), sehingga panjangnya melebihi batas kapasitas QR Code (~2.400 karakter). Gunakan tombol <strong>Copy Link</strong> di bawah atau aktifkan Cloudinary agar QR Code muncul!
-                </p>
+                {image?.startsWith('data:image/') ? (
+                  <>
+                    <p className="font-bold mb-1">🔗 Link Masih Mengandung Data Foto</p>
+                    <p className={`text-[11px] leading-relaxed ${activeTheme.mutedText}`}>
+                      Foto belum di-upload ke Cloudinary (masih tersimpan di dalam link), sehingga panjangnya melebihi batas kapasitas QR Code (~2.850 karakter). Gunakan tombol <strong>Copy Link</strong> di bawah atau aktifkan Cloudinary agar QR Code muncul!
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className="font-bold mb-1">🔗 Isi Kanvas Terlalu Panjang untuk QR Code</p>
+                    <p className={`text-[11px] leading-relaxed ${activeTheme.mutedText}`}>
+                      Foto sudah aman, namun panjang link melebihi batas kapasitas QR Code (~2.850 karakter). Gunakan tombol <strong>Copy Link</strong> di bawah untuk langsung membagikan kanvasmu!
+                    </p>
+                  </>
+                )}
               </div>
             )}
 
@@ -1341,6 +1401,19 @@ export default function App() {
             </button>
             <button onClick={() => window.open(shareUrl, '_blank')} className={`w-full py-3 text-sm mt-2 font-bold rounded-2xl transition-colors cursor-pointer ${activeTheme.buttonOutline}`}>Buka Mode Preview</button>
             <button onClick={() => setShareUrl('')} className={`mt-4 text-xs font-bold cursor-pointer ${activeTheme.subtleText} hover:opacity-80`}>Edit Lagi</button>
+          </div>
+        </div>
+      )}
+
+      {/* ==================================== */}
+      {/* ⏳ VIEWER LOADING STATE              */}
+      {/* ==================================== */}
+      {appMode === 'VIEWER' && viewState.loading && (
+        <div className="flex-1 flex items-center justify-center p-4 z-10">
+          <div className={`${activeTheme.glassPanel} p-8 rounded-[2rem] max-w-sm w-full text-center`}>
+            <Heart className={`w-10 h-10 mx-auto mb-3 animate-pulse ${activeTheme.accentText}`} />
+            <p className={`font-handwriting text-2xl font-bold mb-1 ${activeTheme.headingText}`}>Membuka Kenangan...</p>
+            <p className={`text-xs ${activeTheme.mutedText}`}>Sebentar ya, lagi menyiapkan kejutan spesial untukmu 💌</p>
           </div>
         </div>
       )}

@@ -35,15 +35,30 @@ export const decodeAndDecompress = (encoded) => {
 const STORAGE_CLOUD_KEY = 'lc_cloudinary_cloud';
 const STORAGE_PRESET_KEY = 'lc_cloudinary_preset';
 
+const cleanCredential = (value) => (
+  String(value || '').trim().replace(/^['"]+|['"]+$/g, '').trim()
+);
+
+const formatCloudinaryErrorMessage = (rawMessage) => {
+  const msg = String(rawMessage || '').trim();
+  if (/unknown api key/i.test(msg)) {
+    return 'Cloud Name Cloudinary tidak ditemukan (pastikan bukan API Key/Display Name)';
+  }
+  if (/upload preset/i.test(msg)) {
+    return 'Upload Preset tidak ditemukan atau belum diset ke Unsigned';
+  }
+  return msg || 'Upload ke Cloudinary gagal.';
+};
+
 export const getCloudinaryConfig = () => {
-  const envCloud = (import.meta.env.VITE_CLOUDINARY_CLOUD_NAME || '').trim();
-  const envPreset = (import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET || '').trim();
+  const envCloud = cleanCredential(import.meta.env.VITE_CLOUDINARY_CLOUD_NAME);
+  const envPreset = cleanCredential(import.meta.env.VITE_CLOUDINARY_UPLOAD_PRESET);
   if (envCloud && envPreset) {
     return { cloudName: envCloud, uploadPreset: envPreset, source: 'env' };
   }
   if (typeof window !== 'undefined') {
-    const localCloud = (window.localStorage.getItem(STORAGE_CLOUD_KEY) || '').trim();
-    const localPreset = (window.localStorage.getItem(STORAGE_PRESET_KEY) || '').trim();
+    const localCloud = cleanCredential(window.localStorage.getItem(STORAGE_CLOUD_KEY));
+    const localPreset = cleanCredential(window.localStorage.getItem(STORAGE_PRESET_KEY));
     if (localCloud && localPreset) {
       return { cloudName: localCloud, uploadPreset: localPreset, source: 'local' };
     }
@@ -53,8 +68,8 @@ export const getCloudinaryConfig = () => {
 
 export const saveLocalCloudinaryConfig = (cloudName, uploadPreset) => {
   if (typeof window === 'undefined') return;
-  window.localStorage.setItem(STORAGE_CLOUD_KEY, cloudName.trim());
-  window.localStorage.setItem(STORAGE_PRESET_KEY, uploadPreset.trim());
+  window.localStorage.setItem(STORAGE_CLOUD_KEY, cleanCredential(cloudName));
+  window.localStorage.setItem(STORAGE_PRESET_KEY, cleanCredential(uploadPreset));
 };
 
 export const clearLocalCloudinaryConfig = () => {
@@ -104,29 +119,96 @@ export const dataUrlToBlob = async (dataUrl) => {
   return res.blob();
 };
 
-export const uploadToCloudinary = async (blob, config) => {
+const postUnsignedToCloudinary = async (resourceType, fileOrBlob, filename, config) => {
   const { cloudName, uploadPreset } = config || getCloudinaryConfig();
   if (!cloudName || !uploadPreset) {
     throw new Error('Konfigurasi Cloudinary belum diisi.');
   }
 
   const formData = new FormData();
-  formData.append('file', blob);
+  if (filename) {
+    formData.append('file', fileOrBlob, filename);
+  } else {
+    formData.append('file', fileOrBlob);
+  }
   formData.append('upload_preset', uploadPreset);
 
-  const response = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/image/upload`, {
-    method: 'POST',
-    body: formData,
-  });
+  const response = await fetch(
+    `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/${resourceType}/upload`,
+    {
+      method: 'POST',
+      body: formData,
+    }
+  );
 
   if (!response.ok) {
     const errBody = await response.json().catch(() => ({}));
-    throw new Error(errBody?.error?.message || 'Upload foto ke Cloudinary gagal.');
+    throw new Error(formatCloudinaryErrorMessage(errBody?.error?.message));
   }
 
   const result = await response.json();
   if (!result?.secure_url) {
-    throw new Error('URL foto dari Cloudinary tidak ditemukan.');
+    throw new Error('URL hasil upload Cloudinary tidak ditemukan.');
   }
   return result.secure_url;
+};
+
+export const uploadToCloudinary = (blob, config) => (
+  postUnsignedToCloudinary('image', blob, null, config)
+);
+
+export const uploadCanvasJsonToCloudinary = async (canvasData, config) => {
+  const jsonBlob = new Blob([JSON.stringify(canvasData)], { type: 'application/json' });
+  const secureUrl = await postUnsignedToCloudinary('raw', jsonBlob, 'lovecanvas.json', config);
+  const match = secureUrl.match(
+    /^https:\/\/res\.cloudinary\.com\/([a-zA-Z0-9_-]+)\/raw\/upload\/([a-zA-Z0-9_/.-]+)$/
+  );
+  if (!match || match[2].includes('..') || match[2].startsWith('/')) {
+    throw new Error('Format URL data Cloudinary tidak sesuai.');
+  }
+  return `c:${match[1]}/${match[2]}`;
+};
+
+export const parseRemoteCanvasRef = (hash) => {
+  if (!hash || typeof hash !== 'string' || !hash.startsWith('c:')) return null;
+  const body = hash.slice(2);
+  const slashIdx = body.indexOf('/');
+  if (slashIdx <= 0) return null;
+  const cloudName = body.slice(0, slashIdx);
+  const rest = body.slice(slashIdx + 1);
+  if (
+    !/^[a-zA-Z0-9_-]+$/.test(cloudName) ||
+    !/^[a-zA-Z0-9_/.-]+$/.test(rest) ||
+    rest.includes('..') ||
+    rest.startsWith('/')
+  ) {
+    return null;
+  }
+  return `https://res.cloudinary.com/${cloudName}/raw/upload/${rest}`;
+};
+
+export const isRemoteCanvasHash = (hash) => parseRemoteCanvasRef(hash) !== null;
+
+export const resolveCanvasFromHash = async (hash) => {
+  if (!hash) return { status: 'empty', data: null };
+  const remoteUrl = parseRemoteCanvasRef(hash);
+  if (remoteUrl) {
+    try {
+      const response = await fetch(remoteUrl);
+      if (!response.ok) return { status: 'invalid', data: null };
+      const parsed = await response.json();
+      if (!parsed || typeof parsed !== 'object' || !parsed.image) {
+        return { status: 'invalid', data: null };
+      }
+      return { status: 'ok', data: parsed };
+    } catch (err) {
+      console.error('Remote canvas load error:', err);
+      return { status: 'invalid', data: null };
+    }
+  }
+  const decoded = decodeAndDecompress(hash);
+  if (!decoded || typeof decoded !== 'object' || !decoded.image) {
+    return { status: 'invalid', data: null };
+  }
+  return { status: 'ok', data: decoded };
 };
