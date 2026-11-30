@@ -1,5 +1,17 @@
 import { useState, useEffect, useRef } from 'react';
+import QRCode from 'qrcode';
 import { THEMES, DEFAULT_FEATURES, FEATURE_LABELS, createSampleCanvasImage } from './themes';
+import {
+  compressAndEncode,
+  decodeAndDecompress,
+  getCloudinaryConfig,
+  saveLocalCloudinaryConfig,
+  clearLocalCloudinaryConfig,
+  readFileAsDataUrl,
+  resizeImageSource,
+  dataUrlToBlob,
+  uploadToCloudinary,
+} from './utils/shareUtils';
 import EnvelopeIntro from './components/EnvelopeIntro';
 import ScratchCard from './components/ScratchCard';
 import TrapQuestionCard from './components/TrapQuestionCard';
@@ -21,30 +33,6 @@ const extractYouTubeId = (url) => {
 };
 
 const isYouTubeUrl = (url) => extractYouTubeId(url) !== null;
-
-// ==========================================
-// 🔧 DATA ENCODING UTILS (No Firebase needed)
-// ==========================================
-const compressAndEncode = (data) => {
-  try {
-    const jsonStr = JSON.stringify(data);
-    const encoded = btoa(unescape(encodeURIComponent(jsonStr)));
-    return encoded;
-  } catch (err) {
-    console.error('Encode error:', err);
-    return null;
-  }
-};
-
-const decodeAndDecompress = (encoded) => {
-  try {
-    const jsonStr = decodeURIComponent(escape(atob(encoded)));
-    return JSON.parse(jsonStr);
-  } catch (err) {
-    console.error('Decode error:', err);
-    return null;
-  }
-};
 
 const getInitialViewerState = () => {
   if (typeof window === 'undefined') return { mode: 'MAKER', data: null, invalid: false };
@@ -84,6 +72,7 @@ const Copy = (p) => <Icon path={<><rect width="14" height="14" x="8" y="8" rx="2
 const Sparkles = (p) => <Icon path={<><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/><path d="M5 3v4"/><path d="M19 17v4"/><path d="M3 5h4"/><path d="M17 19h4"/></>} {...p} />;
 const LinkIcon = (p) => <Icon path={<><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></>} {...p} />;
 const Palette = (p) => <Icon path={<><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></>} {...p} />;
+const Download = (p) => <Icon path={<><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></>} {...p} />;
 
 // ==========================================
 // 🎨 GLOBAL STYLES & ANIMATIONS
@@ -309,10 +298,24 @@ export default function App() {
     replyText: 'Yeay! Aku juga kangen banget sama kamu 🥰💕',
   });
 
+  const [cloudinaryConfig, setCloudinaryConfig] = useState(() => getCloudinaryConfig());
+  const [showCloudinaryBox, setShowCloudinaryBox] = useState(false);
+  const [cloudNameInput, setCloudNameInput] = useState(() => {
+    const cfg = getCloudinaryConfig();
+    return cfg.source === 'local' ? cfg.cloudName : '';
+  });
+  const [cloudPresetInput, setCloudPresetInput] = useState(() => {
+    const cfg = getCloudinaryConfig();
+    return cfg.source === 'local' ? cfg.uploadPreset : '';
+  });
+  const [isUploadingImage, setIsUploadingImage] = useState(false);
+  const [imageUrlInput, setImageUrlInput] = useState('');
+
   const [showImportBox, setShowImportBox] = useState(false);
   const [importLinkInput, setImportLinkInput] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [shareUrl, setShareUrl] = useState('');
+  const [qrDataUrl, setQrDataUrl] = useState('');
   const [errorMsg, setErrorMsg] = useState(() => (
     getInitialViewerState().invalid ? 'Link kanvas cinta tidak valid 💔' : ''
   ));
@@ -410,30 +413,78 @@ export default function App() {
     }
   }, [appMode, viewerData]);
 
-  // Foto Handler
-  const handleFileUpload = (e) => {
+  // Foto Handler (auto-upload ke Cloudinary jika dikonfigurasi, fallback kompresi lokal)
+  const handleFileUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file || !file.type.startsWith('image/')) return;
-    if (file.size > 2 * 1024 * 1024) {
-      setErrorMsg('Ukuran foto maksimal 2MB!');
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorMsg('Ukuran foto maksimal 5MB!');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_WIDTH = 600;
-        let width = img.width; let height = img.height;
-        if (width > MAX_WIDTH) { height *= MAX_WIDTH / width; width = MAX_WIDTH; }
-        canvas.width = width; canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, width, height);
-        setImage(canvas.toDataURL('image/jpeg', 0.4));
-      };
-      img.src = event.target.result;
-    };
-    reader.readAsDataURL(file);
+
+    const hasCloudinary = Boolean(cloudinaryConfig.cloudName && cloudinaryConfig.uploadPreset);
+    setErrorMsg('');
+
+    try {
+      const rawDataUrl = await readFileAsDataUrl(file);
+      if (hasCloudinary) {
+        setIsUploadingImage(true);
+        const { blob, dataUrl } = await resizeImageSource(rawDataUrl, 1000, 0.84);
+        try {
+          const secureUrl = await uploadToCloudinary(blob, cloudinaryConfig);
+          setImage(secureUrl);
+          setInfoMsg('Foto terupload ke Cloudinary! Link bakal ringkas ☁️✨');
+        } catch (uploadErr) {
+          console.error('Cloudinary upload error:', uploadErr);
+          const fallback = await resizeImageSource(rawDataUrl, 600, 0.4);
+          setImage(fallback.dataUrl || dataUrl);
+          setErrorMsg(`Upload Cloudinary gagal (${uploadErr.message}). Memakai mode offline sementara.`);
+        } finally {
+          setIsUploadingImage(false);
+        }
+      } else {
+        const { dataUrl } = await resizeImageSource(rawDataUrl, 600, 0.4);
+        setImage(dataUrl);
+      }
+    } catch (err) {
+      console.error(err);
+      setIsUploadingImage(false);
+      setErrorMsg('Gagal memproses foto.');
+    }
+  };
+
+  const handleUseImageUrl = () => {
+    const trimmed = imageUrlInput.trim();
+    if (!/^https?:\/\/.+/i.test(trimmed)) {
+      setErrorMsg('Masukkan URL gambar yang valid (diawali http:// atau https://).');
+      return;
+    }
+    setImage(trimmed);
+    setImageUrlInput('');
+    setErrorMsg('');
+    setInfoMsg('URL foto terpasang! Link bakal pendek & QR Code aktif ✨');
+  };
+
+  const handleSaveCloudinary = () => {
+    const cname = cloudNameInput.trim();
+    const cpreset = cloudPresetInput.trim();
+    if (!cname || !cpreset) {
+      setErrorMsg('Isi Cloud Name dan Unsigned Upload Preset Cloudinary.');
+      return;
+    }
+    saveLocalCloudinaryConfig(cname, cpreset);
+    setCloudinaryConfig(getCloudinaryConfig());
+    setShowCloudinaryBox(false);
+    setErrorMsg('');
+    setInfoMsg('Cloudinary aktif! Foto akan di-upload otomatis ☁️');
+  };
+
+  const handleClearCloudinary = () => {
+    clearLocalCloudinaryConfig();
+    setCloudNameInput('');
+    setCloudPresetInput('');
+    setCloudinaryConfig(getCloudinaryConfig());
+    setInfoMsg('Konfigurasi Cloudinary lokal dihapus.');
   };
 
   const handleImageClick = (e) => {
@@ -534,7 +585,7 @@ export default function App() {
     setEnabledFeatures(prev => ({ ...prev, [key]: !prev[key] }));
   };
 
-  // Simpan & Generate Link (tanpa Firebase)
+  // Simpan & Generate Link Ringkas (Cloudinary + lz-string)
   const handleSaveAndShare = async () => {
     if (!image) return setErrorMsg('Foto wajib diisi!');
     if (enabledFeatures.timer && !startDate) return setErrorMsg('Tanggal mulai wajib diisi!');
@@ -543,25 +594,41 @@ export default function App() {
     setIsSaving(true);
     setErrorMsg('');
     try {
-      const defaultMusic = 'https://cdn.pixabay.com/download/audio/2022/10/25/audio_5119c4d3fc.mp3';
-      const finalMusicUrl = musicUrl.trim() || defaultMusic;
+      let finalImage = image;
+      const hasCloudinary = Boolean(cloudinaryConfig.cloudName && cloudinaryConfig.uploadPreset);
+      // If image is still a base64 data URL (e.g. from sample preset) and Cloudinary is configured, upload it now
+      if (hasCloudinary && finalImage.startsWith('data:image/')) {
+        try {
+          const blob = await dataUrlToBlob(finalImage);
+          finalImage = await uploadToCloudinary(blob, cloudinaryConfig);
+          setImage(finalImage);
+        } catch (uploadErr) {
+          console.warn('Auto-upload sample/data URL to Cloudinary failed:', uploadErr);
+        }
+      }
+
+      const compactPins = pins.map((p) => ({
+        id: p.id,
+        x: Math.round(p.x * 10) / 10,
+        y: Math.round(p.y * 10) / 10,
+        text: p.text,
+      }));
 
       const canvasData = {
-        image,
-        pins,
-        startDate,
+        image: finalImage,
+        pins: compactPins,
+        startDate: enabledFeatures.timer ? startDate : '',
         moods,
         coupons,
         jarReasons,
-        musicUrl: finalMusicUrl,
+        musicUrl: musicUrl.trim(),
         secretLetter,
-        giftLock,
+        ...(enabledFeatures.giftLock ? { giftLock } : {}),
         theme: themeId,
         enabledFeatures,
-        envelope: envelopeConfig,
+        ...(enabledFeatures.envelope ? { envelope: envelopeConfig } : {}),
         scratchConfig,
-        trapQuestion,
-        createdAt: new Date().toISOString(),
+        ...(enabledFeatures.trapQuestion ? { trapQuestion } : {}),
       };
 
       const encoded = compressAndEncode(canvasData);
@@ -572,12 +639,27 @@ export default function App() {
       }
 
       if (encoded.length > 1500000) {
-        setErrorMsg('Data terlalu besar! Coba pakai foto yang lebih kecil.');
+        setErrorMsg('Data terlalu besar! Aktifkan Cloudinary atau pakai foto yang lebih kecil.');
         setIsSaving(false);
         return;
       }
 
       const newUrl = `${window.location.origin}${window.location.pathname}#${encoded}`;
+      if (newUrl.length <= 2400) {
+        try {
+          const qr = await QRCode.toDataURL(newUrl, {
+            width: 240,
+            margin: 2,
+            color: { dark: '#e11d48', light: '#ffffff' },
+          });
+          setQrDataUrl(qr);
+        } catch (qrErr) {
+          console.warn('QR generation skipped:', qrErr);
+          setQrDataUrl('');
+        }
+      } else {
+        setQrDataUrl('');
+      }
       setShareUrl(newUrl);
     } catch (err) {
       console.error(err);
@@ -936,14 +1018,116 @@ export default function App() {
             <div className="flex flex-col gap-4">
               {/* 1. Foto & Pin */}
               <div className={`${activeTheme.glassPanel} p-5 rounded-[2rem]`}>
-                <h2 className={`text-lg font-bold mb-1 ${activeTheme.accentText}`}>1. Foto Utama & Titik Rahasia</h2>
-                <p className={`text-xs mb-4 ${activeTheme.mutedText}`}>Upload foto, klik di foto untuk menambah pesan sembunyi.</p>
-                {!image ? (
-                  <div className={`w-full h-56 border-2 border-dashed rounded-2xl flex flex-col items-center justify-center cursor-pointer transition-colors ${activeTheme.subSurface}`} onClick={() => document.getElementById('file-upload').click()}>
-                    <UploadCloud className={`w-10 h-10 mb-2 ${activeTheme.accentText}`}/>
-                    <span className={`text-sm font-bold ${activeTheme.headingText}`}>Pilih Foto (Max 2MB)</span>
-                    <input id="file-upload" type="file" className="hidden" accept="image/*" onChange={handleFileUpload} />
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                  <h2 className={`text-lg font-bold ${activeTheme.accentText}`}>1. Foto Utama & Titik Rahasia</h2>
+                  {cloudinaryConfig.source !== 'none' ? (
+                    <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 border border-emerald-400/30 flex items-center gap-1">
+                      ☁️ Cloudinary Aktif
+                      {cloudinaryConfig.source === 'local' && (
+                        <button
+                          type="button"
+                          onClick={() => setShowCloudinaryBox(prev => !prev)}
+                          className="underline ml-1 cursor-pointer"
+                        >
+                          Ubah
+                        </button>
+                      )}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setShowCloudinaryBox(prev => !prev)}
+                      className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border cursor-pointer ${activeTheme.badge}`}
+                    >
+                      ☁️ Set Cloudinary (Link Pendek)
+                    </button>
+                  )}
+                </div>
+                <p className={`text-xs mb-3 ${activeTheme.mutedText}`}>
+                  {cloudinaryConfig.source !== 'none'
+                    ? 'Upload foto (otomatis ke Cloudinary agar link pendek & QR aktif), lalu klik foto untuk tambah pesan.'
+                    : 'Upload foto atau tempel URL foto agar link ringkas & QR Code bisa di-scan.'}
+                </p>
+
+                {showCloudinaryBox && (
+                  <div className={`p-3 rounded-2xl border mb-3 space-y-2 ${activeTheme.subSurface}`}>
+                    <p className={`text-[11px] font-bold ${activeTheme.headingText}`}>
+                      Pengaturan Cloudinary Unsigned Upload
+                    </p>
+                    <p className={`text-[10px] leading-relaxed ${activeTheme.mutedText}`}>
+                      Buat preset gratis (Signing Mode: <strong>Unsigned</strong>) di Cloudinary Settings → Upload, lalu isi di bawah atau di env <code>VITE_CLOUDINARY_CLOUD_NAME</code> &amp; <code>VITE_CLOUDINARY_UPLOAD_PRESET</code>.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={cloudNameInput}
+                        onChange={(e) => setCloudNameInput(e.target.value)}
+                        placeholder="Cloud Name (mis: dxyz123)"
+                        className={`w-full p-2 rounded-xl border outline-none text-xs ${activeTheme.inputSurface}`}
+                      />
+                      <input
+                        type="text"
+                        value={cloudPresetInput}
+                        onChange={(e) => setCloudPresetInput(e.target.value)}
+                        placeholder="Unsigned Upload Preset"
+                        className={`w-full p-2 rounded-xl border outline-none text-xs ${activeTheme.inputSurface}`}
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={handleSaveCloudinary}
+                        className={`${activeTheme.buttonPrimary} px-3.5 py-1.5 text-xs rounded-xl cursor-pointer`}
+                      >
+                        Simpan Cloudinary
+                      </button>
+                      {cloudinaryConfig.source === 'local' && (
+                        <button
+                          type="button"
+                          onClick={handleClearCloudinary}
+                          className="px-3 py-1.5 text-xs rounded-xl border border-red-300 text-red-500 font-bold cursor-pointer"
+                        >
+                          Hapus
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowCloudinaryBox(false)}
+                        className={`px-3 py-1.5 text-xs rounded-xl border cursor-pointer ${activeTheme.subSurface}`}
+                      >
+                        Tutup
+                      </button>
+                    </div>
                   </div>
+                )}
+
+                {!image ? (
+                  <>
+                    <div className={`w-full h-52 border-2 border-dashed rounded-2xl flex flex-col items-center justify-center cursor-pointer transition-colors ${activeTheme.subSurface}`} onClick={() => !isUploadingImage && document.getElementById('file-upload').click()}>
+                      <UploadCloud className={`w-10 h-10 mb-2 ${activeTheme.accentText} ${isUploadingImage ? 'animate-bounce' : ''}`}/>
+                      <span className={`text-sm font-bold ${activeTheme.headingText}`}>
+                        {isUploadingImage ? 'Mengupload ke Cloudinary...' : 'Pilih Foto (Max 5MB)'}
+                      </span>
+                      <input id="file-upload" type="file" className="hidden" accept="image/*" onChange={handleFileUpload} disabled={isUploadingImage} />
+                    </div>
+                    <div className="flex gap-2 mt-2.5">
+                      <input
+                        type="text"
+                        value={imageUrlInput}
+                        onChange={(e) => setImageUrlInput(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && handleUseImageUrl()}
+                        placeholder="Atau tempel URL foto langsung (https://...)"
+                        className={`flex-1 p-2 rounded-xl border outline-none text-xs ${activeTheme.inputSurface}`}
+                      />
+                      <button
+                        type="button"
+                        onClick={handleUseImageUrl}
+                        className={`px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${activeTheme.badge}`}
+                      >
+                        Pakai URL
+                      </button>
+                    </div>
+                  </>
                 ) : (
                   <div className="relative rounded-2xl overflow-hidden bg-black/10 flex justify-center w-full max-h-[400px]">
                     <img src={image} alt="Canvas" className="max-w-full h-auto object-contain cursor-crosshair" onClick={handleImageClick} draggable={false} />
@@ -965,7 +1149,7 @@ export default function App() {
                   <h2 className={`text-lg font-bold ${activeTheme.accentText}`}>2. Lagu Kita (Music)</h2>
                   {!enabledFeatures.music && <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${activeTheme.subSurface}`}>Nonaktif</span>}
                 </div>
-                <p className={`text-xs mb-3 ${activeTheme.mutedText}`}>Paste link YouTube atau link MP3 langsung (kosongkan untuk lagu default).</p>
+                <p className={`text-xs mb-3 ${activeTheme.mutedText}`}>Paste link YouTube atau link MP3 langsung (kosongkan jika tanpa lagu).</p>
                 <input type="text" value={musicUrl} onChange={e => setMusicUrl(e.target.value)} className={`w-full p-3 rounded-xl border outline-none text-xs ${activeTheme.inputSurface}`} placeholder="https://youtube.com/watch?v=... atau link MP3" />
                 {musicUrl && isYouTubeUrl(musicUrl) && (
                   <div className="mt-2 flex items-center gap-2 text-xs text-emerald-500 font-bold">
@@ -1118,21 +1302,35 @@ export default function App() {
           <div className={`${activeTheme.glassPanel} p-8 rounded-[2rem] max-w-md w-full text-center animate-in zoom-in duration-300`}>
             <div className="w-16 h-16 bg-emerald-100 text-emerald-500 rounded-full flex items-center justify-center mx-auto mb-4"><Check className="w-8 h-8"/></div>
             <h2 className={`text-2xl font-bold mb-2 font-handwriting ${activeTheme.headingText}`}>Selesai Dibuat!</h2>
-            <p className={`text-xs mb-6 ${activeTheme.mutedText}`}>
-              {shareUrl.length <= 2500
-                ? 'Scan QR Code atau copy link di bawah untuk berbagi.'
+            <p className={`text-xs mb-3 ${activeTheme.mutedText}`}>
+              {qrDataUrl
+                ? 'Scan QR Code atau copy link ringkas di bawah untuk berbagi.'
                 : 'Link kanvas siap dibagikan! Copy link di bawah untuk dikirim ke pasanganmu.'}
             </p>
+            <div className="mb-5">
+              <span className={`inline-block text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${activeTheme.badge}`}>
+                Panjang link: {shareUrl.length.toLocaleString('id-ID')} karakter {qrDataUrl ? '✅ QR Aktif' : ''}
+              </span>
+            </div>
             
-            {shareUrl.length <= 2500 ? (
-              <div className="bg-white p-4 rounded-2xl shadow-inner inline-block border border-pink-100 mb-6">
-                <img src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(shareUrl)}&color=f43f5e&bgcolor=ffffff`} alt="QR Code" className="w-48 h-48" />
+            {qrDataUrl ? (
+              <div className="flex flex-col items-center mb-5">
+                <div className="bg-white p-3.5 rounded-2xl shadow-inner inline-block border border-pink-100 mb-3">
+                  <img src={qrDataUrl} alt="QR Code" className="w-48 h-48" />
+                </div>
+                <a
+                  href={qrDataUrl}
+                  download="lovecanvas-qr.png"
+                  className={`inline-flex items-center gap-1.5 text-xs font-bold px-3.5 py-1.5 rounded-full border cursor-pointer ${activeTheme.badge}`}
+                >
+                  <Download className="w-3.5 h-3.5" /> Download QR Code (PNG)
+                </a>
               </div>
             ) : (
               <div className={`p-4 rounded-2xl border mb-5 text-xs ${activeTheme.subSurface}`}>
-                <p className="font-bold mb-1">🔗 Link Berisi Foto Langsung</p>
+                <p className="font-bold mb-1">🔗 Link Masih Mengandung Data Foto</p>
                 <p className={`text-[11px] leading-relaxed ${activeTheme.mutedText}`}>
-                  Karena foto tersimpan langsung di dalam link tanpa database, panjang link melebihi batas kapasitas QR Code. Gunakan tombol <strong>Copy Link</strong> di bawah ya!
+                  Foto belum di-upload ke Cloudinary (masih tersimpan di dalam link), sehingga panjangnya melebihi batas kapasitas QR Code (~2.400 karakter). Gunakan tombol <strong>Copy Link</strong> di bawah atau aktifkan Cloudinary agar QR Code muncul!
                 </p>
               </div>
             )}
